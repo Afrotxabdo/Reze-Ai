@@ -1,5 +1,3 @@
-import axios from "axios";
-
 const handler = async (m, { conn, text, cli }) => {
   const url = (text || "").trim();
 
@@ -19,14 +17,12 @@ const handler = async (m, { conn, text, cli }) => {
       return m.reply("🪻: مش لاقي النتيجة في سبوتي فاي");
     }
 
-    const audioRes = await axios.get(data.url, { responseType: "arraybuffer" });
-    const audio = Buffer.from(audioRes.data);
+    const audio = Buffer.from(await (await fetch(data.url, { signal: AbortSignal.timeout(120000) })).arrayBuffer());
 
     let image;
     if (data.image) {
       try {
-        const imgRes = await axios.get(data.image, { responseType: "arraybuffer" });
-        image = Buffer.from(imgRes.data);
+        image = Buffer.from(await (await fetch(data.image, { signal: AbortSignal.timeout(120000) })).arrayBuffer());
       } catch {}
     }
 
