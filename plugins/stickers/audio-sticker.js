@@ -1,5 +1,6 @@
-const handler = async (m, { conn, text, command }) => {
+import { Sticker, StickerTypes } from "wa-sticker-formatter";
 
+const handler = async (m, { conn, text, command }) => {
   const q = m.quoted || m;
   const mime = q.mimetype || q.msg?.mimetype || "";
 
@@ -7,9 +8,9 @@ const handler = async (m, { conn, text, command }) => {
     return m.reply(
       `*⪩ لازم ترد على صورة أو فيديو: ↯ •*\n` +
       `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n\n` +
-      `⦑ ➊ ⦒ ⦂ .${command} ↜ ⟦ رد على صورة أو فيديو ⟧\n` +
-      `⦑ ➋ ⦒ ⦂ .${command} اسم | مؤلف ↜ ⟦ لتحديد الاسم والمؤلف ⟧\n` +
-      `⦑ ➌ ⦒ ⦂ مثال ↜ ⟦ .${command} reze | VII7 ⟧\n\n` +
+      `⦑ ➊ ⦒ ⦂ ${command} ↜ ⟦ رد على صورة أو فيديو ⟧\n` +
+      `⦑ ➋ ⦒ ⦂ ${command} اسم | مؤلف ↜ ⟦ لتحديد الاسم والمؤلف ⟧\n` +
+      `⦑ ➌ ⦒ ⦂ مثال ↜ ⟦ ${command} reze | VII7 ⟧\n\n` +
       `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n` +
       `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`
     );
@@ -34,19 +35,58 @@ const handler = async (m, { conn, text, command }) => {
         `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`
       );
 
-    const [pack, author] = (text || "").split("|").map(v => v.trim());
+    const [pack, author] = (text || "").split("|").map((v) => v.trim());
+    const packName = pack || "VA";
+    const authorName = author || "@VA4_";
 
-    await conn.Sticker(
-      m.chat,
-      {
-        file: buffer,
-        audio: buffer,
-        pack: pack || "VA",
-        author: author || "@VA4_",
-        full: false,
-      },
-      { quoted: m }
-    );
+    let sent = false;
+    if (/video/.test(mime)) {
+      try {
+        await conn.Sticker(
+          m.chat,
+          {
+            file: buffer,
+            audio: buffer,
+            pack: packName,
+            author: authorName,
+            full: false,
+          },
+          { quoted: m }
+        );
+        sent = true;
+      } catch (err) {
+        console.warn("[audio-sticker.js] conn.Sticker with audio failed:", err?.message || err);
+      }
+    }
+
+    if (!sent) {
+      try {
+        await conn.Sticker(
+          m.chat,
+          {
+            file: buffer,
+            pack: packName,
+            author: authorName,
+            full: false,
+          },
+          { quoted: m }
+        );
+        sent = true;
+      } catch (err) {
+        console.warn("[audio-sticker.js] conn.Sticker failed, using wa-sticker-formatter:", err?.message || err);
+      }
+    }
+
+    if (!sent) {
+      const sticker = new Sticker(buffer, {
+        pack: packName,
+        author: authorName,
+        type: StickerTypes.FULL,
+        quality: 70,
+      });
+      const stickerBuf = await sticker.toBuffer();
+      await conn.sendMessage(m.chat, { sticker: stickerBuf }, { quoted: m });
+    }
   } catch (e) {
     console.error("خطأ في أمر ستيكر الصوت:", e);
     return m.reply(
@@ -60,6 +100,6 @@ const handler = async (m, { conn, text, command }) => {
 };
 
 handler.usage = ["ملصق_صوت"];
-handler.command = ['ملصق_صوت', 'ستيكر_صوت'];
+handler.command = ["ملصق_صوت", "ستيكر_صوت"];
 handler.category = "stickers";
 export default handler;
