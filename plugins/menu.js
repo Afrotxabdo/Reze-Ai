@@ -1,5 +1,15 @@
-
 const MENU_IMG = "https://raw.githubusercontent.com/MohamedVex/Lora-Upload1/main/uploads/1794253862863.jpg";
+
+async function fetchImageBuffer(url) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    const arrayBuffer = await res.arrayBuffer();
+    return Buffer.from(arrayBuffer);
+  } catch {
+    return null;
+  }
+}
 
 const handler = async (m, { conn, args, command, cli }) => {
   const senderNum = m.sender.split("@")[0].split(":")[0];
@@ -88,7 +98,7 @@ const handler = async (m, { conn, args, command, cli }) => {
         rows: CATEGORIES.map((c) => ({
           title: `⦑ ${c[0]} ⦒ ⦂ ${c[1]} ${c[3]}`,
           description: `↳ اضغط لعرض ${c[2] === "all" ? "جميع أوامر البوت" : `أوامر قسم ${c[1]}`}`,
-          id: `.${command} ${c[0]}`,
+          id: `${command} ${c[0]}`,
         })),
       },
     ];
@@ -106,34 +116,66 @@ const handler = async (m, { conn, args, command, cli }) => {
 *🪻 ⇢ قـائـمـة الأوامـر*
 _↳ اختار قسم من القائمة عشان يبعتلك اوامر القسم_`;
 
-    await conn.buttonV3(
-      m.chat,
-      {
-        image: MENU_IMG,
-        text: menuText,
-        footer: "reze ⇆ 𝐛𝐲 : 𝐕𝐈𝐈𝟕",
-        buttons: [
-          {
-            name: "single_select",
-            params: {
-              title: "الاوامر",
-              sections: sections,
-            },
+    const baseButtonPayload = {
+      text: menuText,
+      footer: "reze ⇆ 𝐛𝐲 : 𝐕𝐈𝐈𝟕",
+      buttons: [
+        {
+          name: "single_select",
+          params: {
+            title: "الاوامر",
+            sections: sections,
           },
-          {
-            name: "cta_url",
-            params: {
-              display_text: "القناة",
-              url: "https://whatsapp.com/channel/0029VacWb364dTnEKmVWd628",
-              merchant_url: "https://whatsapp.com/channel/0029VacWb364dTnEKmVWd628",
-            },
+        },
+        {
+          name: "cta_url",
+          params: {
+            display_text: "القناة",
+            url: "https://whatsapp.com/channel/0029VacWb364dTnEKmVWd628",
+            merchant_url: "https://whatsapp.com/channel/0029VacWb364dTnEKmVWd628",
           },
-        ],
-        mentions: [m.sender],
-        contextInfo: cli?.config?.info?.channel,
-      },
-      { quoted: status },
-    );
+        },
+      ],
+      mentions: [m.sender],
+      contextInfo: cli?.config?.info?.channel,
+    };
+
+    const imgBuffer = await fetchImageBuffer(MENU_IMG);
+    let sent = false;
+
+    if (imgBuffer) {
+      try {
+        await conn.buttonV3(
+          m.chat,
+          { ...baseButtonPayload, image: imgBuffer },
+          { quoted: status },
+        );
+        sent = true;
+      } catch (err) {
+        console.warn("[menu.js] buttonV3 with image failed, retrying without image:", err?.message || err);
+      }
+    }
+
+    if (!sent) {
+      try {
+        await conn.buttonV3(m.chat, baseButtonPayload, { quoted: status });
+        sent = true;
+      } catch (err) {
+        console.warn("[menu.js] buttonV3 without image failed, falling back to text:", err?.message || err);
+      }
+    }
+
+    if (!sent) {
+      await conn.sendMessage(
+        m.chat,
+        {
+          text: menuText,
+          mentions: [m.sender],
+          contextInfo: cli?.config?.info?.channel,
+        },
+        { quoted: status },
+      );
+    }
     return;
   }
 
@@ -166,7 +208,7 @@ _↳ اختار قسم من القائمة عشان يبعتلك اوامر ال
         .filter((u) => typeof u === "string" && u.trim())
         .map((cmd) => {
           const cleanCmd = cmd.trim().replace(/^[./]/, "");
-          return `⦑ ${cat[3]} ⦒ ⦂ .${cleanCmd}`;
+          return `⦑ ${cat[3]} ⦒ ⦂ ${cleanCmd}`;
         });
     })
     .join("\n");
@@ -189,18 +231,30 @@ ${cmdsList}
 ⦑ 🪻 ⦒ ⦂ ~ ${cli?.config?.info?.nameBot || "Reze_bot"} ↜ ⟦ رَبَّنَا اغْفِرْ لَنَا وَلِإِخْوَانِنَا ❤️ ⟧
 > ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`.trim();
 
-  await conn.linkPreview(
-    m.chat,
-    {
-      text: sectionText,
-      url: MENU_IMG,
-      height: 438,
-      width: 734,
-      title: "𝐵𝛩𝑇 𝐖𝐇𝐀𝐓𝐒𝐀𝐏𝐏 𝐁𝐋𝐀𝐂𝐊 🇪🇬 ~ 𝐂𝐡𝐚𝐧𝐧𝐞𝐥 🕷️",
-      description: cat[2] === "all" ? "قـائـمـة جـمـيـع أوامـر الـبـوت 🪻" : `قـائـمـة أوامـر قـسـم ${cat[1]} ${cat[3]}`,
-    },
-    { quoted: status },
-  );
+  try {
+    await conn.linkPreview(
+      m.chat,
+      {
+        text: sectionText,
+        url: MENU_IMG,
+        height: 438,
+        width: 734,
+        title: "𝐵𝛩𝑇 𝐖𝐇𝐀𝐓𝐒𝐀𝐏𝐏 𝐁𝐋𝐀𝐂𝐊 🇪🇬 ~ 𝐂𝐡𝐚𝐧𝐧𝐞𝐥 🕷️",
+        description: cat[2] === "all" ? "قـائـمـة جـمـيـع أوامـر الـبـوت 🪻" : `قـائـمـة أوامـر قـسـم ${cat[1]} ${cat[3]}`,
+      },
+      { quoted: status },
+    );
+  } catch (err) {
+    console.warn("[menu.js] linkPreview failed, falling back to text:", err?.message || err);
+    await conn.sendMessage(
+      m.chat,
+      {
+        text: sectionText,
+        contextInfo: cli?.config?.info?.channel,
+      },
+      { quoted: status },
+    );
+  }
 };
 
 handler.command = ["اوامر", "menu"];
