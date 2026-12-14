@@ -1,5 +1,3 @@
-import axios from "axios";
-
 const handler = async (m, { conn, text, cli }) => {
   const url = (text || "").trim();
 
@@ -20,11 +18,7 @@ const handler = async (m, { conn, text, cli }) => {
     }
 
     const best = data.downloads[0];
-    const videoRes = await axios.get(best.url, {
-      responseType: "arraybuffer",
-      timeout: 120000,
-    });
-    const video = Buffer.from(videoRes.data);
+  const video = Buffer.from(await (await fetch(best.url, { signal: AbortSignal.timeout(120000) })).arrayBuffer());
 
     const caption =
       `*⪩ تـحـمـيـل فـيـسـبـوك ↯ •*\n` +
