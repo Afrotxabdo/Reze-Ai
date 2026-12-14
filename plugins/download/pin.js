@@ -1,5 +1,3 @@
-import axios from "axios";
-
 const handler = async (m, { conn, text, cli }) => {
   const url = (text || "").trim();
 
@@ -21,11 +19,7 @@ const handler = async (m, { conn, text, cli }) => {
 
     for (const item of data.media) {
       try {
-        const r = await axios.get(item.url, {
-          responseType: "arraybuffer",
-          timeout: 120000,
-        });
-        const buf = Buffer.from(r.data);
+        const buf = Buffer.from(await (await fetch(item.url, { signal: AbortSignal.timeout(120000) })).arrayBuffer());
 
         if (item.type === "image") {
           await conn.sendMessage(
