@@ -12,7 +12,7 @@ import path from "node:path";
 const client = new Client({
   // commands
   plugsdir: "plugins",
-  prefix: [".", "!"],
+  prefix: [],
 
   // baileys
   library: [baileys],
