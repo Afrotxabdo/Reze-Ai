@@ -1,7 +1,7 @@
 import { Api } from "meowsab";
-import axios from "axios";
 import { exec } from "child_process";
 import fs from "fs";
+import path from "path";
 
 const reactionsMap = {
   "airkiss": "بوسة",
@@ -83,34 +83,35 @@ Object.entries(reactionsMap).forEach(([key, value]) => {
 
 const arabicCommands = Object.keys(commandMap);
 
-let handler = async (m, { conn, command }) => {
+const handler = async (m, { conn, command }) => {
   const mentioned = m.mentionedJid && m.mentionedJid[0];
 
   if (!mentioned)
     return m.reply(
       `*⪩ لازم تعمل منشن: ↯ •*\n` +
       `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n\n` +
-      `⦑ ➊ ⦒ ⦂ .${command} @شخص ↜ ⟦ لعمل ${command} ⟧\n` +
-      `⦑ ➋ ⦒ ⦂ مثال ↜ ⟦ .${command} @user ⟧\n\n` +
+      `⦑ ➊ ⦒ ⦂ ${command} @شخص ↜ ⟦ لعمل ${command} ⟧\n` +
+      `⦑ ➋ ⦒ ⦂ مثال ↜ ⟦ ${command} @user ⟧\n\n` +
       `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n` +
       `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`
     );
 
   const apiKey = commandMap[command][0];
+  const tmpDir = path.join(process.cwd(), "tmp");
+  if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+  const ts = Date.now();
+  const tmpGif = path.join(tmpDir, `tmp_${ts}.gif`);
+  const tmpMp4 = path.join(tmpDir, `tmp_${ts}.mp4`);
 
   try {
-    const union = await (await import("meowsab")).Api.name("ota");
+    const union = await Api.name("ota");
     const result = await union.url("/gif", { reaction: apiKey, format: "gif" });
-    const url = typeof result === "string" ? result : (result.url || result.image || result.data);
+    const url = typeof result === "string" ? result : (result?.url || result?.image || result?.data);
     if (!url) throw new Error("مفيش رابط");
 
-    const res = await axios.get(url, { responseType: "arraybuffer" });
-    const tmpGif = `${process.cwd()}/tmp/tmp_${Date.now()}.gif`;
-    const tmpMp4 = `${process.cwd()}/tmp/tmp_${Date.now()}.mp4`;
-    
-    if (!fs.existsSync(`${process.cwd()}/tmp`)) fs.mkdirSync(`${process.cwd()}/tmp`, { recursive: true });
-    
-    fs.writeFileSync(tmpGif, Buffer.from(res.data));
+    const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    fs.writeFileSync(tmpGif, Buffer.from(await res.arrayBuffer()));
 
     await new Promise((resolve, reject) => {
       exec(`ffmpeg -y -i "${tmpGif}" -movflags faststart -pix_fmt yuv420p -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" "${tmpMp4}"`, (err) => {
@@ -138,10 +139,6 @@ let handler = async (m, { conn, command }) => {
       },
       { quoted: m }
     );
-
-    fs.unlinkSync(tmpGif);
-    fs.unlinkSync(tmpMp4);
-
   } catch (error) {
     m.reply(
       `*⪩ حصل خطأ: ↯ •*\n` +
@@ -150,6 +147,9 @@ let handler = async (m, { conn, command }) => {
       `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n` +
       `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`
     );
+  } finally {
+    try { if (fs.existsSync(tmpGif)) fs.unlinkSync(tmpGif); } catch {}
+    try { if (fs.existsSync(tmpMp4)) fs.unlinkSync(tmpMp4); } catch {}
   }
 };
 
