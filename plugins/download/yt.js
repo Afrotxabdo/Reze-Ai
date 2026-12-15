@@ -5,6 +5,21 @@ import path from "path";
 
 const YT_REGEX = /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/|v\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
 
+function getYtdlAgent() {
+  try {
+    const cookiesPath = path.join(process.cwd(), "cookies.json");
+    if (fs.existsSync(cookiesPath)) {
+      const cookies = JSON.parse(fs.readFileSync(cookiesPath, "utf8"));
+      if (Array.isArray(cookies) && cookies.length) {
+        return ytdl.createAgent(cookies);
+      }
+    }
+  } catch (err) {
+    console.warn("[yt.js] failed to load cookies.json:", err?.message || err);
+  }
+  return undefined;
+}
+
 async function fetchBuffer(url, timeoutMs = 60000) {
   if (!url) return null;
   try {
@@ -23,30 +38,6 @@ async function fetchBuffer(url, timeoutMs = 60000) {
 }
 
 async function searchYouTube(query, limit = 5) {
-  try {
-    const meowsab = await import("meowsab");
-    const Scrapy = meowsab?.Scrapy;
-    if (typeof Scrapy?.ytsearch === "function") {
-      const results = await Scrapy.ytsearch(query);
-      const rawList = Array.isArray(results)
-        ? results
-        : results?.data || results?.videos || [];
-      const mapped = rawList
-        .filter((r) => r?.url || r?.videoId)
-        .slice(0, limit)
-        .map((r) => ({
-          url: r.url || `https://www.youtube.com/watch?v=${r.videoId}`,
-          title: r.title || query,
-          channel: r.author?.name || r.channel || "YouTube",
-          duration: r.timestamp || r.duration || "غير معروف",
-          thumbnail: r.thumbnail || r.image || "",
-        }));
-      if (mapped.length) return mapped;
-    }
-  } catch (err) {
-    console.warn("[yt.js] Scrapy.ytsearch failed:", err?.message || err);
-  }
-
   try {
     const res = await fetch(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
@@ -93,7 +84,6 @@ async function searchYouTube(query, limit = 5) {
   } catch (err) {
     console.warn("[yt.js] HTML search failed:", err?.message || err);
   }
-
   return [];
 }
 
@@ -106,8 +96,53 @@ function streamToBuffer(stream) {
   });
 }
 
+async function downloadWithPiped(videoId, isMp3) {
+  const instances = [
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.private.coffee",
+  ];
+  for (const base of instances) {
+    try {
+      const res = await fetch(`${base}/streams/${videoId}`, {
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const title = data?.title || "YouTube";
+      const channel = data?.uploader || "YouTube";
+      const thumbnail = data?.thumbnailUrl || "";
+
+      if (isMp3) {
+        const audioStreams = (data?.audioStreams || []).filter((s) => s?.url);
+        audioStreams.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+        const pick = audioStreams[0];
+        if (pick?.url) {
+          const buf = await fetchBuffer(pick.url, 120000);
+          if (buf && buf.length > 1024) {
+            return { buffer: buf, title, channel, thumbnail };
+          }
+        }
+      } else {
+        const videoStreams = (data?.videoStreams || []).filter(
+          (s) => s?.url && !s.videoOnly
+        );
+        const pick = videoStreams[0];
+        if (pick?.url) {
+          const buf = await fetchBuffer(pick.url, 120000);
+          if (buf && buf.length > 1024) {
+            return { buffer: buf, title, channel, thumbnail };
+          }
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
 async function downloadWithYtdl(url, isMp3) {
-  const info = await ytdl.getInfo(url);
+  const agent = getYtdlAgent();
+  const info = await ytdl.getInfo(url, agent ? { agent } : {});
   const title = info?.videoDetails?.title || "YouTube";
   const channel = info?.videoDetails?.author?.name || "YouTube";
   const thumbs = info?.videoDetails?.thumbnails || [];
@@ -183,61 +218,36 @@ const handler = async (m, { conn, text, command, cli }) => {
       videoTitle = results[0].title;
       videoChannel = results[0].channel;
       videoThumb = results[0].thumbnail;
-    } else {
-      const idMatch = query.match(YT_REGEX);
-      if (idMatch?.[1]) {
-        videoThumb = `https://i.ytimg.com/vi/${idMatch[1]}/hqdefault.jpg`;
-      }
+    }
+
+    const idMatch = targetUrl.match(YT_REGEX);
+    const videoId = idMatch?.[1] || "";
+    if (videoId && !videoThumb) {
+      videoThumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
     }
 
     try { await m.react("⏳"); } catch {}
 
     let mediaBuffer = null;
-    let directUrl = null;
     let lastError = "";
 
-    // 1) meowsab (Scrapy أو union-v)
+    // 1) @distube/ytdl-core (مع cookies.json لو موجودة)
     try {
-      const meowsab = await import("meowsab");
-      const Scrapy = meowsab?.Scrapy;
-      if (Scrapy) {
-        const res = await (isMp3 ? Scrapy.ytmp3(targetUrl) : Scrapy.ytmp4(targetUrl));
-        if (res?.downloadUrl) {
-          videoTitle = res.title || videoTitle;
-          videoChannel = res.channel || videoChannel;
-          videoThumb = res.thumbnail || videoThumb;
-          const buf = await fetchBuffer(res.downloadUrl, 120000);
-          if (buf && buf.length > 1024) mediaBuffer = buf;
-          else directUrl = res.downloadUrl;
-        }
-      }
-      if (!mediaBuffer && !directUrl && meowsab?.Api) {
-        const union = await meowsab.Api.name("union-v");
-        const eps = isMp3
-          ? ["/download/ytmp3", "/downloader/ytmp3", "/download/youtube"]
-          : ["/download/ytmp4", "/downloader/ytmp4", "/download/youtube"];
-        for (const ep of eps) {
-          try {
-            const data = await union.url(ep, { url: targetUrl });
-            const dl = data?.url || data?.downloadUrl || data?.download || data?.result?.url || data?.data?.url;
-            if (dl) {
-              videoTitle = data?.title || videoTitle;
-              const buf = await fetchBuffer(dl, 120000);
-              if (buf && buf.length > 1024) mediaBuffer = buf;
-              else directUrl = dl;
-              break;
-            }
-          } catch {}
-        }
+      const res = await downloadWithYtdl(targetUrl, isMp3);
+      if (res?.buffer && res.buffer.length > 1024) {
+        mediaBuffer = res.buffer;
+        videoTitle = res.title || videoTitle;
+        videoChannel = res.channel || videoChannel;
+        videoThumb = res.thumbnail || videoThumb;
       }
     } catch (err) {
       lastError = err?.message || String(err);
     }
 
-    // 2) @distube/ytdl-core
-    if (!mediaBuffer && !directUrl) {
+    // 2) Piped API كبديل خارجي لا يحتاج كوكيز
+    if (!mediaBuffer && videoId) {
       try {
-        const res = await downloadWithYtdl(targetUrl, isMp3);
+        const res = await downloadWithPiped(videoId, isMp3);
         if (res?.buffer && res.buffer.length > 1024) {
           mediaBuffer = res.buffer;
           videoTitle = res.title || videoTitle;
@@ -245,23 +255,26 @@ const handler = async (m, { conn, text, command, cli }) => {
           videoThumb = res.thumbnail || videoThumb;
         }
       } catch (err) {
-        lastError = err?.message || String(err);
-      }
-    }
-
-    // 3) yt-dlp المحلي
-    if (!mediaBuffer && !directUrl) {
-      try {
-        const buf = await downloadWithYtDlp(targetUrl, isMp3);
-        if (buf && buf.length > 1024) mediaBuffer = buf;
-      } catch (err) {
         if (!lastError) lastError = err?.message || String(err);
       }
     }
 
-    if (!mediaBuffer && !directUrl) {
+    // 3) yt-dlp المحلي
+    if (!mediaBuffer) {
+      try {
+        const buf = await downloadWithYtDlp(targetUrl, isMp3);
+        if (buf && buf.length > 1024) mediaBuffer = buf;
+      } catch {}
+    }
+
+    if (!mediaBuffer) {
       try { await m.react("❌"); } catch {}
-      return m.reply(`🪻: فشل تحميل الملف من يوتيوب\nالسبب: ${lastError || "غير معروف"}`);
+      const needsCookies = /bot|sign in|403/i.test(lastError);
+      return m.reply(
+        needsCookies
+          ? `🪻: يوتيوب حظر IP السيرفر (${lastError}).\nلحلها نهائياً: ارفع ملف cookies.json في المجلد الرئيسي للبوت.`
+          : `🪻: فشل تحميل الملف من يوتيوب\nالسبب: ${lastError || "غير معروف"}`
+      );
     }
 
     try {
@@ -286,12 +299,11 @@ const handler = async (m, { conn, text, command, cli }) => {
       }
       await conn.sendMessage(m.chat, infoPayload);
 
-      const mediaPayload = mediaBuffer ? mediaBuffer : { url: directUrl };
       if (isMp3) {
         await conn.sendMessage(
           m.chat,
           {
-            audio: mediaPayload,
+            audio: mediaBuffer,
             mimetype: "audio/mpeg",
             fileName: `${videoTitle.slice(0, 60)}.mp3`,
             contextInfo: cli?.config?.info?.channel,
@@ -302,7 +314,7 @@ const handler = async (m, { conn, text, command, cli }) => {
         await conn.sendMessage(
           m.chat,
           {
-            video: mediaPayload,
+            video: mediaBuffer,
             caption: `*تم التحميل بنجاح: ${videoTitle}*`,
             mimetype: "video/mp4",
             contextInfo: cli?.config?.info?.channel,
@@ -330,7 +342,8 @@ const handler = async (m, { conn, text, command, cli }) => {
       let channel = "YouTube";
       let duration = "غير معروف";
       try {
-        const info = await ytdl.getBasicInfo(query);
+        const agent = getYtdlAgent();
+        const info = await ytdl.getBasicInfo(query, agent ? { agent } : {});
         const d = info?.videoDetails;
         if (d) {
           title = d.title || title;
