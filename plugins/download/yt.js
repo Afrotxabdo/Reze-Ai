@@ -148,11 +148,31 @@ async function downloadWithYtdl(url, isMp3) {
   const thumbs = info?.videoDetails?.thumbnails || [];
   const thumbnail = thumbs[thumbs.length - 1]?.url || "";
 
-  const format = isMp3
-    ? ytdl.chooseFormat(info.formats, { quality: "highestaudio", filter: "audioonly" })
-    : ytdl.chooseFormat(info.formats, { quality: "highest", filter: "audioandvideo" });
+  let format = null;
 
-  if (format?.url) {
+  if (isMp3) {
+    const audioFormats = info.formats
+      .filter((f) => f.hasAudio && !f.hasVideo && f.url)
+      .sort((a, b) => (b.audioBitrate || 0) - (a.audioBitrate || 0));
+    format =
+      audioFormats[0] ||
+      info.formats.find((f) => f.hasAudio && f.url) ||
+      info.formats.find((f) => f.url);
+  } else {
+    const videoFormats = info.formats
+      .filter((f) => f.hasVideo && f.hasAudio && f.url)
+      .sort((a, b) => (b.height || 0) - (a.height || 0));
+    format =
+      videoFormats[0] ||
+      info.formats.find((f) => f.hasVideo && f.url) ||
+      info.formats.find((f) => f.url);
+  }
+
+  if (!format) {
+    throw new Error("لم يتم العثور على صيغة قابلة للتحميل لهذا الفيديو");
+  }
+
+  if (format.url) {
     const directBuf = await fetchBuffer(format.url, 120000);
     if (directBuf && directBuf.length > 1024) {
       return { buffer: directBuf, title, channel, thumbnail };
