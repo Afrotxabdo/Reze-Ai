@@ -1,10 +1,20 @@
 import ytdl from "@distube/ytdl-core";
+import { Scrapy } from "meowsab";
+import { exec } from "child_process";
+import fs from "fs";
+import path from "path";
 
-const YT_REGEX = /(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
+const YT_REGEX = /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/|v\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
 
-async function fetchBuffer(url, timeoutMs = 20000) {
+async function fetchBuffer(url, timeoutMs = 60000) {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+      },
+    });
     if (!res.ok) return null;
     return Buffer.from(await res.arrayBuffer());
   } catch {
@@ -26,8 +36,9 @@ async function searchYouTube(query, limit = 5) {
   );
   if (!res.ok) return [];
   const html = await res.text();
-  const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/s) ||
-                html.match(/window\["ytInitialData"\] = (\{.*?\});/s);
+  const match =
+    html.match(/var ytInitialData = (\{.*?\});<\/script>/s) ||
+    html.match(/window\["ytInitialData"\] = (\{.*?\});/s);
   if (!match) return [];
 
   const data = JSON.parse(match[1]);
@@ -46,7 +57,9 @@ async function searchYouTube(query, limit = 5) {
       const duration = v.lengthText?.simpleText || "غير معروف";
       const views = v.shortViewCountText?.simpleText || v.viewCountText?.simpleText || "";
       const thumbs = v.thumbnail?.thumbnails || [];
-      const thumbnail = thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
+      const thumbnail =
+        thumbs[thumbs.length - 1]?.url ||
+        `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
       videos.push({
         videoId: v.videoId,
         url: `https://www.youtube.com/watch?v=${v.videoId}`,
@@ -71,24 +84,40 @@ function streamToBuffer(stream) {
   });
 }
 
-async function downloadWithUnion(url, type) {
+async function downloadWithYtdl(url, isMp3) {
+  const info = await ytdl.getInfo(url, {
+    playerClients: ["IOS", "ANDROID", "TV"],
+  });
+  const title = info?.videoDetails?.title || "YouTube";
+  const options = isMp3
+    ? { filter: "audioonly", quality: "highestaudio" }
+    : { filter: (f) => f.hasVideo && f.hasAudio, quality: "highest" };
+  const stream = ytdl.downloadFromInfo(info, options);
+  const buffer = await streamToBuffer(stream);
+  return { buffer, title };
+}
+
+async function downloadWithYtDlp(url, isMp3) {
+  const tmpDir = path.join(process.cwd(), "tmp");
+  if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+  const ext = isMp3 ? "mp3" : "mp4";
+  const outFile = path.join(tmpDir, `yt_${Date.now()}.${ext}`);
+  const cmd = isMp3
+    ? `yt-dlp -x --audio-format mp3 -o "${outFile}" "${url}"`
+    : `yt-dlp -f "best[ext=mp4]/best" -o "${outFile}" "${url}"`;
+
   try {
-    const union = await (await import("meowsab")).Api.name("union-v");
-    const endpoints =
-      type === "audio"
-        ? ["/download/ytmp3", "/downloader/ytmp3", "/download/youtube"]
-        : ["/download/ytmp4", "/downloader/ytmp4", "/download/youtube"];
-    for (const ep of endpoints) {
-      try {
-        const data = await union.url(ep, { url });
-        const mediaUrl = data?.url || data?.download || data?.downloads?.[0]?.url;
-        if (mediaUrl) {
-          const buf = await fetchBuffer(mediaUrl, 120000);
-          if (buf && buf.length > 1024) return { buffer: buf, title: data?.title };
-        }
-      } catch {}
+    await new Promise((resolve, reject) => {
+      exec(cmd, { timeout: 120000 }, (err) => (err ? reject(err) : resolve()));
+    });
+    if (fs.existsSync(outFile)) {
+      return fs.readFileSync(outFile);
     }
-  } catch {}
+  } finally {
+    try {
+      if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
+    } catch {}
+  }
   return null;
 }
 
@@ -104,7 +133,7 @@ const handler = async (m, { conn, text, command, cli }) => {
 
   try { await m.react("🔍"); } catch {}
 
-  const isMp3 = ["ytmp3", "صوت", "اغنية", "mp3"].includes(command.toLowerCase());
+  const isMp3 = ["ytmp3", "صوت", "اغنية", "mp3", "يوت_اغنيه"].includes(command.toLowerCase());
   const isMp4 = ["ytmp4", "فيديو", "mp4"].includes(command.toLowerCase());
 
   if (isMp3 || isMp4) {
@@ -123,40 +152,62 @@ const handler = async (m, { conn, text, command, cli }) => {
 
     try { await m.react("⏳"); } catch {}
 
+    let mediaBuffer = null;
+    let directUrl = null;
+
+    // المحاولة 1: Scrapy من meowsab
     try {
-      let info;
-      try {
-        info = await ytdl.getInfo(targetUrl);
-        videoTitle = info?.videoDetails?.title || videoTitle;
-      } catch {}
-
-      let mediaBuffer = null;
-
-      try {
-        const options = isMp3
-          ? { filter: "audioonly", quality: "highestaudio" }
-          : { filter: (f) => f.hasVideo && f.hasAudio, quality: "highest" };
-        const stream = ytdl(targetUrl, options);
-        mediaBuffer = await streamToBuffer(stream);
-      } catch (err) {
-        console.warn("[yt.js] ytdl-core failed, trying union fallback:", err?.message || err);
-        const fallback = await downloadWithUnion(targetUrl, isMp3 ? "audio" : "video");
-        if (fallback) {
-          mediaBuffer = fallback.buffer;
-          videoTitle = fallback.title || videoTitle;
+      const res = await (isMp3 ? Scrapy.ytmp3(targetUrl) : Scrapy.ytmp4(targetUrl));
+      if (res?.downloadUrl) {
+        videoTitle = res.title || videoTitle;
+        const buf = await fetchBuffer(res.downloadUrl, 120000);
+        if (buf && buf.length > 1024) {
+          mediaBuffer = buf;
+        } else {
+          directUrl = res.downloadUrl;
         }
       }
+    } catch (err) {
+      console.warn("[yt.js] Scrapy failed:", err?.message || err);
+    }
 
-      if (!mediaBuffer || mediaBuffer.length < 1024) {
-        try { await m.react("❌"); } catch {}
-        return m.reply("🪻: فشل تحميل الملف من يوتيوب، جرب رابط أو اسم تاني");
+    // المحاولة 2: @distube/ytdl-core مع IOS/ANDROID clients
+    if (!mediaBuffer && !directUrl) {
+      try {
+        const res = await downloadWithYtdl(targetUrl, isMp3);
+        if (res?.buffer && res.buffer.length > 1024) {
+          mediaBuffer = res.buffer;
+          videoTitle = res.title || videoTitle;
+        }
+      } catch (err) {
+        console.warn("[yt.js] ytdl-core failed:", err?.message || err);
       }
+    }
 
+    // المحاولة 3: yt-dlp المحلي إذا كان متاحاً على السيرفر
+    if (!mediaBuffer && !directUrl) {
+      try {
+        const buf = await downloadWithYtDlp(targetUrl, isMp3);
+        if (buf && buf.length > 1024) {
+          mediaBuffer = buf;
+        }
+      } catch (err) {
+        console.warn("[yt.js] yt-dlp failed:", err?.message || err);
+      }
+    }
+
+    if (!mediaBuffer && !directUrl) {
+      try { await m.react("❌"); } catch {}
+      return m.reply("🪻: فشل تحميل الملف من يوتيوب، جرب رابط أو اسم تاني");
+    }
+
+    try {
+      const mediaPayload = mediaBuffer ? mediaBuffer : { url: directUrl };
       if (isMp3) {
         await conn.sendMessage(
           m.chat,
           {
-            audio: mediaBuffer,
+            audio: mediaPayload,
             mimetype: "audio/mpeg",
             fileName: `${videoTitle.slice(0, 60)}.mp3`,
             contextInfo: cli?.config?.info?.channel,
@@ -167,7 +218,7 @@ const handler = async (m, { conn, text, command, cli }) => {
         await conn.sendMessage(
           m.chat,
           {
-            video: mediaBuffer,
+            video: mediaPayload,
             caption: `🪻: *${videoTitle}*\n> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`,
             mimetype: "video/mp4",
             contextInfo: cli?.config?.info?.channel,
@@ -179,9 +230,9 @@ const handler = async (m, { conn, text, command, cli }) => {
       try { await m.react("🪻"); } catch {}
       return;
     } catch (e) {
-      console.error("[yt.js] download error:", e);
+      console.error("[yt.js] send error:", e);
       try { await m.react("❌"); } catch {}
-      return m.reply("🪻: حصل خطأ أثناء التحميل من يوتيوب");
+      return m.reply("🪻: حصل خطأ أثناء إرسال الملف من يوتيوب");
     }
   }
 
@@ -348,6 +399,6 @@ const handler = async (m, { conn, text, command, cli }) => {
 };
 
 handler.usage = ["شغل", "ytmp3", "ytmp4"];
-handler.command = ["شغل", "play", "يوتيوب", "yt", "ytmp3", "ytmp4", "اغنية", "فيديو", "صوت"];
+handler.command = ["شغل", "play", "يوتيوب", "yt", "ytmp3", "ytmp4", "اغنية", "فيديو", "صوت", "يوت_اغنيه"];
 handler.category = "downloads";
 export default handler;
