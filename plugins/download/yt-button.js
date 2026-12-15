@@ -1,101 +1,210 @@
-import { Scrapy } from "meowsab";
-
-async function searchYouTube(query) {
-  // 1) المحاولة الأساسية عبر API الخارجي
+async function fetchBuffer(url, timeoutMs = 8000) {
+  if (!url) return null;
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-
-    const url = `https://emam-api.web.id/home/sections/Search/api/YouTube/search?q=${encodeURIComponent(query)}`;
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
-
-    if (response.ok) {
-      const data = await response.json();
-      const first = data?.data?.[0];
-      if (first?.url && first?.title) {
-        return {
-          title: first.title,
-          image: first.image || first.thumbnail || "",
-          timestamp: first.timestamp || first.duration || "",
-          url: first.url,
-        };
-      }
-    }
-  } catch (_) {
-    // ننتقل للبديل الاحتياطي إذا فشل الـ API الخارجي
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    return Buffer.from(await res.arrayBuffer());
+  } catch {
+    return null;
   }
-
-  // 2) بديل احتياطي عبر meowsab إذا كانت الدالة متوفرة
-  if (typeof Scrapy?.ytsearch === "function") {
-    const results = await Scrapy.ytsearch(query);
-    const first = Array.isArray(results) ? results[0] : results?.data?.[0] || results?.videos?.[0];
-    if (first?.url || first?.videoId) {
-      return {
-        title: first.title || query,
-        image: first.thumbnail || first.image || "",
-        timestamp: first.timestamp || first.duration || "",
-        url: first.url || `https://www.youtube.com/watch?v=${first.videoId}`,
-      };
-    }
-  }
-
-  return null;
 }
 
-const handler = async (m, { conn, text }) => {
+async function searchYouTube(query, limit = 5) {
+  try {
+    const meowsab = await import("meowsab");
+    const Scrapy = meowsab?.Scrapy;
+    if (typeof Scrapy?.ytsearch === "function") {
+      const results = await Scrapy.ytsearch(query);
+      const rawList = Array.isArray(results) ? results : results?.data || results?.videos || [];
+      const mapped = rawList
+        .filter((r) => r?.url || r?.videoId)
+        .slice(0, limit)
+        .map((r) => ({
+          title: r.title || query,
+          image: r.thumbnail || r.image || "",
+          timestamp: r.timestamp || r.duration || "",
+          channel: r.author?.name || r.channel || "YouTube",
+          url: r.url || `https://www.youtube.com/watch?v=${r.videoId}`,
+        }));
+      if (mapped.length) return mapped;
+    }
+  } catch {}
+
+  try {
+    const res = await fetch(
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+          "Accept-Language": "ar,en;q=0.9",
+        },
+        signal: AbortSignal.timeout(12000),
+      }
+    );
+    if (res.ok) {
+      const html = await res.text();
+      const match =
+        html.match(/var ytInitialData = (\{.*?\});<\/script>/s) ||
+        html.match(/window\["ytInitialData"\] = (\{.*?\});/s);
+      if (match) {
+        const data = JSON.parse(match[1]);
+        const contents =
+          data?.contents?.twoColumnSearchResultsRenderer?.primaryContents
+            ?.sectionListRenderer?.contents || [];
+        const videos = [];
+        for (const section of contents) {
+          const items = section?.itemSectionRenderer?.contents || [];
+          for (const item of items) {
+            const v = item?.videoRenderer;
+            if (!v?.videoId) continue;
+            const thumbs = v.thumbnail?.thumbnails || [];
+            videos.push({
+              title: v.title?.runs?.map((r) => r.text).join("") || query,
+              image:
+                thumbs[thumbs.length - 1]?.url ||
+                `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+              timestamp: v.lengthText?.simpleText || "",
+              channel: v.ownerText?.runs?.[0]?.text || "YouTube",
+              url: `https://www.youtube.com/watch?v=${v.videoId}`,
+            });
+            if (videos.length >= limit) return videos;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[yt-button.js] search failed:", err?.message || err);
+  }
+
+  return [];
+}
+
+const handler = async (m, { conn, text, cli }) => {
   if (!text?.trim()) {
+    try { await m.react("❌"); } catch {}
     return m.reply("💙 ~ اكتب نص الفيديو او الاغنيه ~ ❤️");
   }
 
-  try {
-    const result = await searchYouTube(text.trim());
+  try { await m.react("🔍"); } catch {}
 
-    if (!result || !result.url) {
-      return m.reply("❌ تعذر العثور على نتائج حالياً، قد يكون سيرفر البحث متوقفاً. حاول مرة أخرى لاحقاً.");
+  try {
+    const results = await searchYouTube(text.trim(), 5);
+
+    if (!results.length || !results[0]?.url) {
+      try { await m.react("❌"); } catch {}
+      return m.reply("❌ تعذر العثور على نتائج حالياً، حاول مرة أخرى لاحقاً.");
     }
 
-    const { title, image, timestamp: time, url } = result;
-    const bodyText = time ? `${title} ╎ ${time}` : title;
+    const top = results[0];
+    const bodyText =
+      `*⪩ يـوتـيـوب ↯ •*\n` +
+      `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n\n` +
+      `⦑ 🎵 ⦒ ⦂ العنوان ↜ ⟦ ${top.title} ⟧\n` +
+      `⦑ 👤 ⦒ ⦂ القناة ↜ ⟦ ${top.channel} ⟧\n` +
+      `⦑ ⏱️ ⦒ ⦂ المدة ↜ ⟦ ${top.timestamp || "غير معروف"} ⟧\n\n` +
+      `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n` +
+      `_↳ اختار من الأزرار تحت لتحميل الصوت أو الفيديو_`;
 
-    await conn.sendButton(
-      m.chat,
+    const sections = [
       {
-        imageUrl: image,
-        bodyText,
-        footerText: "🕸️ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 ~ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 🕸️",
-        buttons: [
+        title: "📥 خيارات التحميل السريع",
+        rows: [
           {
-            name: "quick_reply",
-            params: {
-              display_text: "🎼 ╎ تـحـمـيـل صـوت",
-              id: `.يوت_اغنيه ${url}`,
-            },
+            title: "🎼 ╎ تـحـمـيـل صـوت (MP3)",
+            description: top.title.slice(0, 60),
+            id: `يوت_اغنيه ${top.url}`,
           },
           {
-            name: "quick_reply",
-            params: {
-              display_text: "🎬 ╎ تـحـمـيـل فـيـديـو",
-              id: `.يوتيوب ${url}`,
-            },
+            title: "🎬 ╎ تـحـمـيـل فـيـديـو (MP4)",
+            description: top.title.slice(0, 60),
+            id: `يوتيوب ${top.url}`,
           },
         ],
-        mentions: [m.sender],
-        newsletter: {
-          name: "𝐵𝛩𝑇 𝐖𝐇𝐀𝐓𝐒𝐀𝐏𝐏 𝐁𝐋𝐀𝐂𝐊 🇪🇬 ~ 𝐂𝐡𝐚𝐧𝐧𝐞𝐥 🕷️",
-          jid: "120363291329944922@newsletter",
-        },
-        interactiveConfig: {
-          buttons_limits: 10,
-          list_title: "",
-          button_title: "",
-          canonical_url: url,
-        },
       },
-      m
-    );
+    ];
+
+    if (results.length > 1) {
+      sections.push({
+        title: "🔎 نتائج أخرى من البحث",
+        rows: results.slice(1).map((r, idx) => ({
+          title: `${idx + 2}. ${r.title.slice(0, 45)}`,
+          description: `${r.channel} • ${r.timestamp || ""}`,
+          id: `يوت_اغنيه ${r.url}`,
+        })),
+      });
+    }
+
+    const payload = {
+      text: bodyText,
+      footer: "🕸️ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 ~ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 🕸️",
+      buttons: [
+        {
+          name: "quick_reply",
+          params: {
+            display_text: "🎼 ╎ تـحـمـيـل صـوت",
+            id: `يوت_اغنيه ${top.url}`,
+          },
+        },
+        {
+          name: "quick_reply",
+          params: {
+            display_text: "🎬 ╎ تـحـمـيـل فـيـديـو",
+            id: `يوتيوب ${top.url}`,
+          },
+        },
+        {
+          name: "single_select",
+          params: {
+            title: "الخيارات والنتائج",
+            sections,
+          },
+        },
+        {
+          name: "cta_url",
+          params: {
+            display_text: "📺 فتح في يوتيوب",
+            url: top.url,
+            merchant_url: top.url,
+          },
+        },
+      ],
+      mentions: [m.sender],
+      contextInfo: cli?.config?.info?.channel,
+    };
+
+    let sent = false;
+    if (typeof conn.buttonV3 === "function") {
+      const thumbBuf = await fetchBuffer(top.image);
+      if (thumbBuf) {
+        try {
+          await conn.buttonV3(m.chat, { ...payload, image: thumbBuf }, { quoted: m });
+          sent = true;
+        } catch {}
+      }
+      if (!sent) {
+        try {
+          await conn.buttonV3(m.chat, payload, { quoted: m });
+          sent = true;
+        } catch {}
+      }
+    }
+
+    if (!sent) {
+      await conn.sendMessage(
+        m.chat,
+        {
+          text: `${bodyText}\n\n🔗 ${top.url}\n\nصوت: يوت_اغنيه ${top.url}\nفيديو: يوتيوب ${top.url}`,
+          contextInfo: cli?.config?.info?.channel,
+        },
+        { quoted: m }
+      );
+    }
+
+    try { await m.react("🪻"); } catch {}
   } catch (err) {
     console.error("[yt-button error]:", err);
+    try { await m.react("❌"); } catch {}
     return m.reply("❌ حدث خطأ أثناء البحث في يوتيوب، يرجى المحاولة لاحقاً.");
   }
 };
