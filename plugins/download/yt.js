@@ -23,33 +23,6 @@ async function fetchBuffer(url, timeoutMs = 60000) {
 }
 
 async function searchYouTube(query, limit = 5) {
-  // 1) البحث عبر emam-api (نفس المصدر في yt-button.js)
-  try {
-    const res = await fetch(
-      `https://emam-api.web.id/home/sections/Search/api/YouTube/search?q=${encodeURIComponent(query)}`,
-      { signal: AbortSignal.timeout(10000) }
-    );
-    if (res.ok) {
-      const data = await res.json();
-      const list = Array.isArray(data?.data) ? data.data : [];
-      const mapped = list
-        .filter((item) => item?.url && item?.title)
-        .slice(0, limit)
-        .map((item) => ({
-          url: item.url,
-          title: item.title,
-          channel: item.author?.name || item.channel || "YouTube",
-          duration: item.timestamp || item.duration || "غير معروف",
-          views: item.views ? `${Number(item.views).toLocaleString()} مشاهدة` : "",
-          thumbnail: item.image || item.thumbnail || "",
-        }));
-      if (mapped.length) return mapped;
-    }
-  } catch (err) {
-    console.warn("[yt.js] emam-api search failed:", err?.message || err);
-  }
-
-  // 2) البحث عبر Scrapy.ytsearch في meowsab (استيراد ديناميكي آمن)
   try {
     const meowsab = await import("meowsab");
     const Scrapy = meowsab?.Scrapy;
@@ -66,7 +39,6 @@ async function searchYouTube(query, limit = 5) {
           title: r.title || query,
           channel: r.author?.name || r.channel || "YouTube",
           duration: r.timestamp || r.duration || "غير معروف",
-          views: r.views ? `${Number(r.views).toLocaleString()} مشاهدة` : "",
           thumbnail: r.thumbnail || r.image || "",
         }));
       if (mapped.length) return mapped;
@@ -75,7 +47,6 @@ async function searchYouTube(query, limit = 5) {
     console.warn("[yt.js] Scrapy.ytsearch failed:", err?.message || err);
   }
 
-  // 3) البحث المباشر عبر YouTube HTML كبديل أخير
   try {
     const res = await fetch(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
@@ -110,7 +81,6 @@ async function searchYouTube(query, limit = 5) {
               title: v.title?.runs?.map((r) => r.text).join("") || "YouTube Video",
               channel: v.ownerText?.runs?.[0]?.text || "YouTube",
               duration: v.lengthText?.simpleText || "غير معروف",
-              views: v.shortViewCountText?.simpleText || "",
               thumbnail:
                 thumbs[thumbs.length - 1]?.url ||
                 `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
@@ -137,17 +107,24 @@ function streamToBuffer(stream) {
 }
 
 async function downloadWithYtdl(url, isMp3) {
-  const info = await ytdl.getInfo(url, {
-    playerClients: ["IOS", "ANDROID", "TV"],
-  });
+  const info = await ytdl.getInfo(url);
   const title = info?.videoDetails?.title || "YouTube";
   const channel = info?.videoDetails?.author?.name || "YouTube";
   const thumbs = info?.videoDetails?.thumbnails || [];
   const thumbnail = thumbs[thumbs.length - 1]?.url || "";
-  const options = isMp3
-    ? { filter: "audioonly", quality: "highestaudio" }
-    : { filter: (f) => f.hasVideo && f.hasAudio, quality: "highest" };
-  const stream = ytdl.downloadFromInfo(info, options);
+
+  const format = isMp3
+    ? ytdl.chooseFormat(info.formats, { quality: "highestaudio", filter: "audioonly" })
+    : ytdl.chooseFormat(info.formats, { quality: "highest", filter: "audioandvideo" });
+
+  if (format?.url) {
+    const directBuf = await fetchBuffer(format.url, 120000);
+    if (directBuf && directBuf.length > 1024) {
+      return { buffer: directBuf, title, channel, thumbnail };
+    }
+  }
+
+  const stream = ytdl.downloadFromInfo(info, { format });
   const buffer = await streamToBuffer(stream);
   return { buffer, title, channel, thumbnail };
 }
@@ -190,7 +167,6 @@ const handler = async (m, { conn, text, command, cli }) => {
   const isMp3 = ["ytmp3", "صوت", "mp3", "يوت_اغنيه"].includes(cmdLower);
   const isMp4 = ["ytmp4", "mp4", "يوتيوب"].includes(cmdLower);
 
-  // مسار التحميل المباشر (ytmp3 / ytmp4 / يوت_اغنيه / يوتيوب)
   if (isMp3 || isMp4) {
     let targetUrl = query;
     let videoTitle = "YouTube";
@@ -218,8 +194,9 @@ const handler = async (m, { conn, text, command, cli }) => {
 
     let mediaBuffer = null;
     let directUrl = null;
+    let lastError = "";
 
-    // 1) Scrapy من meowsab
+    // 1) meowsab (Scrapy أو union-v)
     try {
       const meowsab = await import("meowsab");
       const Scrapy = meowsab?.Scrapy;
@@ -230,15 +207,31 @@ const handler = async (m, { conn, text, command, cli }) => {
           videoChannel = res.channel || videoChannel;
           videoThumb = res.thumbnail || videoThumb;
           const buf = await fetchBuffer(res.downloadUrl, 120000);
-          if (buf && buf.length > 1024) {
-            mediaBuffer = buf;
-          } else {
-            directUrl = res.downloadUrl;
-          }
+          if (buf && buf.length > 1024) mediaBuffer = buf;
+          else directUrl = res.downloadUrl;
+        }
+      }
+      if (!mediaBuffer && !directUrl && meowsab?.Api) {
+        const union = await meowsab.Api.name("union-v");
+        const eps = isMp3
+          ? ["/download/ytmp3", "/downloader/ytmp3", "/download/youtube"]
+          : ["/download/ytmp4", "/downloader/ytmp4", "/download/youtube"];
+        for (const ep of eps) {
+          try {
+            const data = await union.url(ep, { url: targetUrl });
+            const dl = data?.url || data?.downloadUrl || data?.download || data?.result?.url || data?.data?.url;
+            if (dl) {
+              videoTitle = data?.title || videoTitle;
+              const buf = await fetchBuffer(dl, 120000);
+              if (buf && buf.length > 1024) mediaBuffer = buf;
+              else directUrl = dl;
+              break;
+            }
+          } catch {}
         }
       }
     } catch (err) {
-      console.warn("[yt.js] Scrapy download failed:", err?.message || err);
+      lastError = err?.message || String(err);
     }
 
     // 2) @distube/ytdl-core
@@ -252,7 +245,7 @@ const handler = async (m, { conn, text, command, cli }) => {
           videoThumb = res.thumbnail || videoThumb;
         }
       } catch (err) {
-        console.warn("[yt.js] ytdl-core failed:", err?.message || err);
+        lastError = err?.message || String(err);
       }
     }
 
@@ -260,17 +253,15 @@ const handler = async (m, { conn, text, command, cli }) => {
     if (!mediaBuffer && !directUrl) {
       try {
         const buf = await downloadWithYtDlp(targetUrl, isMp3);
-        if (buf && buf.length > 1024) {
-          mediaBuffer = buf;
-        }
+        if (buf && buf.length > 1024) mediaBuffer = buf;
       } catch (err) {
-        console.warn("[yt.js] yt-dlp failed:", err?.message || err);
+        if (!lastError) lastError = err?.message || String(err);
       }
     }
 
     if (!mediaBuffer && !directUrl) {
       try { await m.react("❌"); } catch {}
-      return m.reply("🪻: فشل تحميل الملف من يوتيوب، جرب رابط أو اسم تاني");
+      return m.reply(`🪻: فشل تحميل الملف من يوتيوب\nالسبب: ${lastError || "غير معروف"}`);
     }
 
     try {
@@ -325,11 +316,11 @@ const handler = async (m, { conn, text, command, cli }) => {
     } catch (e) {
       console.error("[yt.js] send error:", e);
       try { await m.react("❌"); } catch {}
-      return m.reply("🪻: حصل خطأ أثناء إرسال الملف من يوتيوب");
+      return m.reply(`🪻: حصل خطأ أثناء إرسال الملف: ${e?.message || e}`);
     }
   }
 
-  // مسار البحث والعرض بالأزرار (شغل / اغنيه / فيديو / play)
+  // مسار البحث والعرض بالأزرار
   try {
     let results = [];
     if (YT_REGEX.test(query)) {
@@ -356,7 +347,6 @@ const handler = async (m, { conn, text, command, cli }) => {
           title,
           channel,
           duration,
-          views: "",
           thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
         },
       ];
@@ -366,7 +356,7 @@ const handler = async (m, { conn, text, command, cli }) => {
 
     if (!results.length) {
       try { await m.react("❌"); } catch {}
-      return m.reply("❌ تعذر العثور على نتائج حالياً، قد يكون سيرفر البحث متوقفاً. حاول مرة أخرى لاحقاً.");
+      return m.reply("❌ تعذر العثور على نتائج حالياً، حاول مرة أخرى لاحقاً.");
     }
 
     const top = results[0];
@@ -454,61 +444,13 @@ const handler = async (m, { conn, text, command, cli }) => {
         try {
           await conn.buttonV3(m.chat, { ...buttonV3Payload, image: thumbBuf }, { quoted: m });
           sent = true;
-        } catch (err) {
-          console.warn("[yt.js] buttonV3 with image failed:", err?.message || err);
-        }
+        } catch {}
       }
       if (!sent) {
         try {
           await conn.buttonV3(m.chat, buttonV3Payload, { quoted: m });
           sent = true;
-        } catch (err) {
-          console.warn("[yt.js] buttonV3 without image failed:", err?.message || err);
-        }
-      }
-    }
-
-    if (!sent && typeof conn.sendButton === "function") {
-      try {
-        await conn.sendButton(
-          m.chat,
-          {
-            imageUrl: top.thumbnail,
-            bodyText: `${top.title} ╎ ${top.duration}`,
-            footerText: "🕸️ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 ~ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 🕸️",
-            buttons: [
-              {
-                name: "quick_reply",
-                params: {
-                  display_text: "🎼 ╎ تـحـمـيـل صـوت",
-                  id: `ytmp3 ${top.url}`,
-                },
-              },
-              {
-                name: "quick_reply",
-                params: {
-                  display_text: "🎬 ╎ تـحـمـيـل فـيـديـو",
-                  id: `ytmp4 ${top.url}`,
-                },
-              },
-            ],
-            mentions: [m.sender],
-            newsletter: {
-              name: "𝐵𝛩𝑇 𝐖𝐇𝐀𝐓𝐒𝐀𝐏𝐏 𝐁𝐋𝐀𝐂𝐊 🇪🇬 ~ 𝐂𝐡𝐚𝐧𝐧𝐞𝐥 🕷️",
-              jid: "120363291329944922@newsletter",
-            },
-            interactiveConfig: {
-              buttons_limits: 10,
-              list_title: "",
-              button_title: "",
-              canonical_url: top.url,
-            },
-          },
-          m
-        );
-        sent = true;
-      } catch (err) {
-        console.warn("[yt.js] sendButton failed:", err?.message || err);
+        } catch {}
       }
     }
 
