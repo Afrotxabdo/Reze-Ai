@@ -1,4 +1,5 @@
 import { Api } from "meowsab";
+import { Sticker, StickerTypes } from "wa-sticker-formatter";
 import { exec } from "child_process";
 import fs from "fs";
 import path from "path";
@@ -103,6 +104,14 @@ const handler = async (m, { conn, command }) => {
   const tmpGif = path.join(tmpDir, `tmp_${ts}.gif`);
   const tmpMp4 = path.join(tmpDir, `tmp_${ts}.mp4`);
 
+  const caption =
+    `*⪩ ${command}: ↯ •*\n` +
+    `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n\n` +
+    `⦑ ➊ ⦒ ⦂ من ↜ ⟦ @${m.sender.split("@")[0]} ⟧\n` +
+    `⦑ ➋ ⦒ ⦂ إلى ↜ ⟦ @${mentioned.split("@")[0]} ⟧\n\n` +
+    `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n` +
+    `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`;
+
   try {
     const union = await Api.name("ota");
     const result = await union.url("/gif", { reaction: apiKey, format: "gif" });
@@ -111,34 +120,67 @@ const handler = async (m, { conn, command }) => {
 
     const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    fs.writeFileSync(tmpGif, Buffer.from(await res.arrayBuffer()));
+    const gifBuffer = Buffer.from(await res.arrayBuffer());
 
-    await new Promise((resolve, reject) => {
-      exec(`ffmpeg -y -i "${tmpGif}" -movflags faststart -pix_fmt yuv420p -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" "${tmpMp4}"`, (err) => {
-        if (err) reject(err);
-        else resolve();
+    let sent = false;
+    try {
+      fs.writeFileSync(tmpGif, gifBuffer);
+      await new Promise((resolve, reject) => {
+        exec(
+          `ffmpeg -y -i "${tmpGif}" -movflags faststart -pix_fmt yuv420p -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" "${tmpMp4}"`,
+          (err) => (err ? reject(err) : resolve())
+        );
       });
-    });
+      const mp4Buffer = fs.readFileSync(tmpMp4);
+      await conn.sendMessage(
+        m.chat,
+        {
+          video: mp4Buffer,
+          gifPlayback: true,
+          mimetype: "video/mp4",
+          caption,
+          mentions: [m.sender, mentioned],
+        },
+        { quoted: m }
+      );
+      sent = true;
+    } catch (ffmpegErr) {
+      console.warn("[reaction.js] ffmpeg unavailable, using sticker/image fallback:", ffmpegErr?.message || ffmpegErr);
+    }
 
-    const buffer = fs.readFileSync(tmpMp4);
+    if (!sent) {
+      try {
+        const sticker = new Sticker(gifBuffer, {
+          pack: "Reze Reactions",
+          author: "AFROTO",
+          type: StickerTypes.FULL,
+          quality: 70,
+        });
+        const stickerBuf = await sticker.toBuffer();
+        await conn.sendMessage(
+          m.chat,
+          { text: caption, mentions: [m.sender, mentioned] },
+          { quoted: m }
+        );
+        await conn.sendMessage(m.chat, { sticker: stickerBuf }, { quoted: m });
+        sent = true;
+      } catch (stickerErr) {
+        console.warn("[reaction.js] sticker fallback failed, sending raw gif:", stickerErr?.message || stickerErr);
+      }
+    }
 
-    await conn.sendMessage(
-      m.chat,
-      {
-        video: buffer,
-        gifPlayback: true,
-        mimetype: "video/mp4",
-        caption:
-          `*⪩ ${command}: ↯ •*\n` +
-          `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n\n` +
-          `⦑ ➊ ⦒ ⦂ من ↜ ⟦ @${m.sender.split("@")[0]} ⟧\n` +
-          `⦑ ➋ ⦒ ⦂ إلى ↜ ⟦ @${mentioned.split("@")[0]} ⟧\n\n` +
-          `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n` +
-          `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`,
-        mentions: [m.sender, mentioned],
-      },
-      { quoted: m }
-    );
+    if (!sent) {
+      await conn.sendMessage(
+        m.chat,
+        {
+          image: gifBuffer,
+          mimetype: "image/gif",
+          caption,
+          mentions: [m.sender, mentioned],
+        },
+        { quoted: m }
+      );
+    }
   } catch (error) {
     m.reply(
       `*⪩ حصل خطأ: ↯ •*\n` +
