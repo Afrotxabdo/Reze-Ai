@@ -1,5 +1,4 @@
 import ytdl from "@distube/ytdl-core";
-import { Scrapy } from "meowsab";
 import { exec } from "child_process";
 import fs from "fs";
 import path from "path";
@@ -155,20 +154,37 @@ const handler = async (m, { conn, text, command, cli }) => {
     let mediaBuffer = null;
     let directUrl = null;
 
-    // المحاولة 1: Scrapy من meowsab
+   // المحاولة 1: meowsab (Scrapy أو Api) بشكل ديناميكي آمن
     try {
-      const res = await (isMp3 ? Scrapy.ytmp3(targetUrl) : Scrapy.ytmp4(targetUrl));
-      if (res?.downloadUrl) {
-        videoTitle = res.title || videoTitle;
-        const buf = await fetchBuffer(res.downloadUrl, 120000);
-        if (buf && buf.length > 1024) {
-          mediaBuffer = buf;
-        } else {
-          directUrl = res.downloadUrl;
+      const meowsab = await import("meowsab");
+      if (meowsab?.Scrapy) {
+        const res = await (isMp3 ? meowsab.Scrapy.ytmp3(targetUrl) : meowsab.Scrapy.ytmp4(targetUrl));
+        if (res?.downloadUrl) {
+          videoTitle = res.title || videoTitle;
+          const buf = await fetchBuffer(res.downloadUrl, 120000);
+          if (buf && buf.length > 1024) {
+            mediaBuffer = buf;
+          } else {
+            directUrl = res.downloadUrl;
+          }
+        }
+      } else if (meowsab?.Api) {
+        const union = await meowsab.Api.name("union-v");
+        const ep = isMp3 ? "/download/ytmp3" : "/download/ytmp4";
+        const data = await union.url(ep, { url: targetUrl });
+        const dl = data?.url || data?.downloadUrl || data?.download;
+        if (dl) {
+          videoTitle = data?.title || videoTitle;
+          const buf = await fetchBuffer(dl, 120000);
+          if (buf && buf.length > 1024) {
+            mediaBuffer = buf;
+          } else {
+            directUrl = dl;
+          }
         }
       }
     } catch (err) {
-      console.warn("[yt.js] Scrapy failed:", err?.message || err);
+      console.warn("[yt.js] meowsab failed:", err?.message || err);
     }
 
     // المحاولة 2: @distube/ytdl-core مع IOS/ANDROID clients
