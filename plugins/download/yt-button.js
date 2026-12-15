@@ -113,12 +113,12 @@ const handler = async (m, { conn, text, cli }) => {
           {
             title: "🎼 ╎ تـحـمـيـل صـوت (MP3)",
             description: top.title.slice(0, 60),
-            id: `يوت_اغنيه ${top.url}`,
+            id: `ytmp3 ${top.url}`,
           },
           {
             title: "🎬 ╎ تـحـمـيـل فـيـديـو (MP4)",
             description: top.title.slice(0, 60),
-            id: `يوتيوب ${top.url}`,
+            id: `ytmp4 ${top.url}`,
           },
         ],
       },
@@ -130,7 +130,7 @@ const handler = async (m, { conn, text, cli }) => {
         rows: results.slice(1).map((r, idx) => ({
           title: `${idx + 2}. ${r.title.slice(0, 45)}`,
           description: `${r.channel} • ${r.timestamp || ""}`,
-          id: `يوت_اغنيه ${r.url}`,
+          id: `ytmp3 ${r.url}`,
         })),
       });
     }
@@ -143,14 +143,14 @@ const handler = async (m, { conn, text, cli }) => {
           name: "quick_reply",
           params: {
             display_text: "🎼 ╎ تـحـمـيـل صـوت",
-            id: `يوت_اغنيه ${top.url}`,
+            id: `ytmp3 ${top.url}`,
           },
         },
         {
           name: "quick_reply",
           params: {
             display_text: "🎬 ╎ تـحـمـيـل فـيـديـو",
-            id: `يوتيوب ${top.url}`,
+            id: `ytmp4 ${top.url}`,
           },
         },
         {
@@ -194,7 +194,7 @@ const handler = async (m, { conn, text, cli }) => {
       await conn.sendMessage(
         m.chat,
         {
-          text: `${bodyText}\n\n🔗 ${top.url}\n\nصوت: يوت_اغنيه ${top.url}\nفيديو: يوتيوب ${top.url}`,
+          text: `${bodyText}\n\n🔗 ${top.url}\n\nصوت: ytmp3 ${top.url}\nفيديو: ytmp4 ${top.url}`,
           contextInfo: cli?.config?.info?.channel,
         },
         { quoted: m }
