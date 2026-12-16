@@ -1,4 +1,14 @@
 import { Sticker, StickerTypes } from "wa-sticker-formatter";
+import { execSync } from "child_process";
+
+function hasFfmpeg() {
+  try {
+    execSync("which ffmpeg", { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const handler = async (m, { conn, text, command }) => {
   const q = m.quoted || m;
@@ -15,7 +25,9 @@ const handler = async (m, { conn, text, command }) => {
       `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`
     );
 
-  if (/video/.test(mime) && (q.msg?.seconds || q.seconds || 0) > 10)
+  const isVideo = /video/.test(mime);
+
+  if (isVideo && (q.msg?.seconds || q.seconds || 0) > 10)
     return m.reply(
       `*⪩ الفيديو طويل: ↯ •*\n` +
       `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n\n` +
@@ -23,6 +35,13 @@ const handler = async (m, { conn, text, command }) => {
       `── ⋅ ⋅ ── 🪻 ── ⋅ ⋅ ── \n` +
       `> ⦂ 𝐫𝐞𝐳𝐞 ↚ 𝐛𝐲 : AFROTO ╷`
     );
+
+  if (isVideo && !hasFfmpeg()) {
+    return m.reply(
+      `🪻: السيرفر معلهوش برنامج *ffmpeg* لتحويل الفيديو لستيكر.\n` +
+      `جرب الأمر بالرد على *صورة*، أو ثبّت \`ffmpeg\` على الاستضافة.`
+    );
+  }
 
   try {
     const buffer = await q.download();
@@ -40,7 +59,7 @@ const handler = async (m, { conn, text, command }) => {
     const authorName = author || "@VA4_";
 
     let sent = false;
-    if (/video/.test(mime)) {
+    if (isVideo) {
       try {
         await conn.Sticker(
           m.chat,
@@ -61,31 +80,31 @@ const handler = async (m, { conn, text, command }) => {
 
     if (!sent) {
       try {
-        await conn.Sticker(
-          m.chat,
-          {
-            file: buffer,
-            pack: packName,
-            author: authorName,
-            full: false,
-          },
-          { quoted: m }
-        );
+        const sticker = new Sticker(buffer, {
+          pack: packName,
+          author: authorName,
+          type: StickerTypes.FULL,
+          quality: 70,
+        });
+        const stickerBuf = await sticker.toBuffer();
+        await conn.sendMessage(m.chat, { sticker: stickerBuf }, { quoted: m });
         sent = true;
       } catch (err) {
-        console.warn("[audio-sticker.js] conn.Sticker failed, using wa-sticker-formatter:", err?.message || err);
+        console.warn("[audio-sticker.js] wa-sticker-formatter failed:", err?.message || err);
       }
     }
 
-    if (!sent) {
-      const sticker = new Sticker(buffer, {
-        pack: packName,
-        author: authorName,
-        type: StickerTypes.FULL,
-        quality: 70,
-      });
-      const stickerBuf = await sticker.toBuffer();
-      await conn.sendMessage(m.chat, { sticker: stickerBuf }, { quoted: m });
+    if (!sent && typeof conn.Sticker === "function") {
+      await conn.Sticker(
+        m.chat,
+        {
+          file: buffer,
+          pack: packName,
+          author: authorName,
+          full: false,
+        },
+        { quoted: m }
+      );
     }
   } catch (e) {
     console.error("خطأ في أمر ستيكر الصوت:", e);
