@@ -7,6 +7,17 @@ import * as baileys from "baileys";
 import notifications from "./system/notifications.js";
 import path from "node:path";
 
+try {
+  const { default: ffmpegPath } = await import("ffmpeg-static");
+  if (ffmpegPath) {
+    process.env.FFMPEG_PATH = ffmpegPath;
+    const ffmpegDir = (await import("path")).dirname(ffmpegPath);
+    if (process.env.PATH && !process.env.PATH.includes(ffmpegDir)) {
+      process.env.PATH = `${ffmpegDir}:${process.env.PATH}`;
+    }
+  }
+} catch {}
+
 /* ========== Client Config ======== */
 
 const client = new Client({
