@@ -98,40 +98,44 @@ async function downloadWithYtdl(url, isMp3) {
   const thumbs = info?.videoDetails?.thumbnails || [];
   const thumbnail = thumbs[thumbs.length - 1]?.url || "";
 
-  let format = null;
-
+  let candidates = [];
   if (isMp3) {
-    const audioFormats = info.formats
+    const audioOnly = info.formats
       .filter((f) => f.hasAudio && !f.hasVideo && f.url)
       .sort((a, b) => (b.audioBitrate || 0) - (a.audioBitrate || 0));
-    format =
-      audioFormats[0] ||
-      info.formats.find((f) => f.hasAudio && f.url) ||
-      info.formats.find((f) => f.url);
+    const muxed = info.formats.filter((f) => f.hasAudio && f.hasVideo && f.url);
+    candidates = [...audioOnly.slice(0, 3), ...muxed.slice(0, 2)];
   } else {
-    const videoFormats = info.formats
+    const muxed = info.formats
       .filter((f) => f.hasVideo && f.hasAudio && f.url)
       .sort((a, b) => (b.height || 0) - (a.height || 0));
-    format =
-      videoFormats[0] ||
-      info.formats.find((f) => f.hasVideo && f.url) ||
-      info.formats.find((f) => f.url);
+    candidates = muxed.slice(0, 4);
   }
 
-  if (!format) {
+  if (!candidates.length) {
     throw new Error("لم يتم العثور على صيغة قابلة للتحميل لهذا الفيديو");
   }
 
-  if (format.url) {
-    const directBuf = await fetchBuffer(format.url, 120000);
-    if (directBuf && directBuf.length > 1024) {
-      return { buffer: directBuf, title, channel, thumbnail };
+  let lastErr = null;
+  for (const format of candidates) {
+    if (format.url) {
+      const directBuf = await fetchBuffer(format.url, 120000);
+      if (directBuf && directBuf.length > 1024) {
+        return { buffer: directBuf, title, channel, thumbnail };
+      }
+    }
+    try {
+      const stream = ytdl.downloadFromInfo(info, { format });
+      const buffer = await streamToBuffer(stream);
+      if (buffer && buffer.length > 1024) {
+        return { buffer, title, channel, thumbnail };
+      }
+    } catch (err) {
+      lastErr = err;
     }
   }
 
-  const stream = ytdl.downloadFromInfo(info, { format });
-  const buffer = await streamToBuffer(stream);
-  return { buffer, title, channel, thumbnail };
+  throw lastErr || new Error("Status code: 403");
 }
 
 async function downloadWithYtDlp(url, isMp3) {
