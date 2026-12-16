@@ -89,6 +89,33 @@ async function downloadWithPiped(videoId, isMp3) {
   }
   return null;
 }
+async function downloadWithYoutubei(videoId, isMp3) {
+  if (!videoId) return null;
+  const { Innertube } = await import("youtubei.js");
+  const yt = await Innertube.create({ generate_session_locally: true });
+  const info = await yt.getBasicInfo(videoId);
+  const title = info?.basic_info?.title || "YouTube";
+  const channel = info?.basic_info?.author || "YouTube";
+  const thumbnail = info?.basic_info?.thumbnail?.[0]?.url || "";
+
+  const stream = await yt.download(videoId, {
+    type: isMp3 ? "audio" : "video+audio",
+    quality: "best",
+    format: "mp4",
+    client: "ANDROID",
+  });
+
+  const chunks = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.from(chunk));
+  }
+  const buffer = Buffer.concat(chunks);
+  if (buffer.length > 1024) {
+    return { buffer, title, channel, thumbnail };
+  }
+  return null;
+}
+
 
 async function downloadWithYtdl(url, isMp3) {
   const agent = getYtdlAgent();
@@ -182,6 +209,21 @@ const handler = async (m, { conn, text, command, cli }) => {
   let videoThumb = videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "";
   let lastError = "";
 
+  if (videoId) {
+    try {
+      const res = await downloadWithYoutubei(videoId, isMp3);
+      if (res?.buffer && res.buffer.length > 1024) {
+        mediaBuffer = res.buffer;
+        videoTitle = res.title || videoTitle;
+        videoChannel = res.channel || videoChannel;
+        videoThumb = res.thumbnail || videoThumb;
+      }
+    } catch (err) {
+      lastError = err?.message || String(err);
+    }
+  }
+
+  if (!mediaBuffer) {
   try {
     const res = await downloadWithYtdl(targetUrl, isMp3);
     if (res?.buffer && res.buffer.length > 1024) {
@@ -192,6 +234,7 @@ const handler = async (m, { conn, text, command, cli }) => {
     }
   } catch (err) {
     lastError = err?.message || String(err);
+  }
   }
 
   if (!mediaBuffer && videoId) {
