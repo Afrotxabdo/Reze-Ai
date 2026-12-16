@@ -46,6 +46,29 @@ function streamToBuffer(stream) {
   });
 }
 
+async function downloadWithVreden(url, isMp3) {
+  const mod = await import("@vreden/youtube_scraper");
+  const yt = mod?.default || mod;
+  const res = isMp3 ? await yt.ytmp3(url, 128) : await yt.ytmp4(url, 360);
+  const dlUrl =
+    res?.download?.url ||
+    res?.result?.download?.url ||
+    res?.url ||
+    res?.downloadUrl;
+
+  if (!dlUrl) return null;
+
+  const title = res?.metadata?.title || res?.title || "YouTube";
+  const channel = res?.metadata?.author?.name || res?.author || "YouTube";
+  const thumbnail = res?.metadata?.thumbnail || res?.thumbnail || "";
+
+  const buf = await fetchBuffer(dlUrl, 120000);
+  if (buf && buf.length > 1024) {
+    return { buffer: buf, title, channel, thumbnail };
+  }
+  return { directUrl: dlUrl, title, channel, thumbnail };
+}
+
 async function downloadWithPiped(videoId, isMp3) {
   const instances = [
     "https://pipedapi.kavin.rocks",
@@ -89,6 +112,7 @@ async function downloadWithPiped(videoId, isMp3) {
   }
   return null;
 }
+
 async function downloadWithYoutubei(videoId, isMp3) {
   if (!videoId) return null;
   const { Innertube } = await import("youtubei.js");
@@ -115,7 +139,6 @@ async function downloadWithYoutubei(videoId, isMp3) {
   }
   return null;
 }
-
 
 async function downloadWithYtdl(url, isMp3) {
   const agent = getYtdlAgent();
@@ -200,16 +223,37 @@ const handler = async (m, { conn, text, command, cli }) => {
   const idMatch = targetUrl.match(YT_REGEX);
   const videoId = idMatch?.[1] || "";
   const isMp3 = ["يوت_اغنيه", "ytmp3"].includes(command.toLowerCase());
+  const isMp4 = ["يوتيوب", "ytmp4"].includes(command.toLowerCase());
 
   try { await m.react("⏳"); } catch {}
 
   let mediaBuffer = null;
+  let directUrl = "";
   let videoTitle = "YouTube";
   let videoChannel = "YouTube";
   let videoThumb = videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "";
   let lastError = "";
 
-  if (videoId) {
+  if (isMp3 || isMp4) {
+    try {
+      const res = await downloadWithVreden(targetUrl, isMp3);
+      if (res?.buffer && res.buffer.length > 1024) {
+        mediaBuffer = res.buffer;
+        videoTitle = res.title || videoTitle;
+        videoChannel = res.channel || videoChannel;
+        videoThumb = res.thumbnail || videoThumb;
+      } else if (res?.directUrl) {
+        directUrl = res.directUrl;
+        videoTitle = res.title || videoTitle;
+        videoChannel = res.channel || videoChannel;
+        videoThumb = res.thumbnail || videoThumb;
+      }
+    } catch (err) {
+      lastError = err?.message || String(err);
+    }
+  }
+
+  if (!mediaBuffer && !directUrl && videoId) {
     try {
       const res = await downloadWithYoutubei(videoId, isMp3);
       if (res?.buffer && res.buffer.length > 1024) {
@@ -223,21 +267,21 @@ const handler = async (m, { conn, text, command, cli }) => {
     }
   }
 
-  if (!mediaBuffer) {
-  try {
-    const res = await downloadWithYtdl(targetUrl, isMp3);
-    if (res?.buffer && res.buffer.length > 1024) {
-      mediaBuffer = res.buffer;
-      videoTitle = res.title || videoTitle;
-      videoChannel = res.channel || videoChannel;
-      videoThumb = res.thumbnail || videoThumb;
+  if (!mediaBuffer && !directUrl) {
+    try {
+      const res = await downloadWithYtdl(targetUrl, isMp3);
+      if (res?.buffer && res.buffer.length > 1024) {
+        mediaBuffer = res.buffer;
+        videoTitle = res.title || videoTitle;
+        videoChannel = res.channel || videoChannel;
+        videoThumb = res.thumbnail || videoThumb;
+      }
+    } catch (err) {
+      lastError = err?.message || String(err);
     }
-  } catch (err) {
-    lastError = err?.message || String(err);
-  }
   }
 
-  if (!mediaBuffer && videoId) {
+  if (!mediaBuffer && !directUrl && videoId) {
     try {
       const res = await downloadWithPiped(videoId, isMp3);
       if (res?.buffer && res.buffer.length > 1024) {
@@ -251,21 +295,16 @@ const handler = async (m, { conn, text, command, cli }) => {
     }
   }
 
-  if (!mediaBuffer) {
+  if (!mediaBuffer && !directUrl) {
     try {
       const buf = await downloadWithYtDlp(targetUrl, isMp3);
       if (buf && buf.length > 1024) mediaBuffer = buf;
     } catch {}
   }
 
-  if (!mediaBuffer) {
+  if (!mediaBuffer && !directUrl) {
     try { await m.react("❌"); } catch {}
-    const needsCookies = /bot|sign in|403/i.test(lastError);
-    return m.reply(
-      needsCookies
-        ? `🪻: يوتيوب حظر IP السيرفر (${lastError}).\nلحلها نهائياً: ارفع ملف cookies.json في المجلد الرئيسي للبوت.`
-        : `🪻: فشل تحميل الملف من يوتيوب\nالسبب: ${lastError || "غير معروف"}`
-    );
+    return m.reply(`🪻: فشل تحميل الملف من يوتيوب\nالسبب: ${lastError || "غير معروف"}`);
   }
 
   try {
@@ -294,7 +333,7 @@ const handler = async (m, { conn, text, command, cli }) => {
       await conn.sendMessage(
         m.chat,
         {
-          audio: mediaBuffer,
+          audio: mediaBuffer || { url: directUrl },
           mimetype: "audio/mpeg",
           fileName: `${videoTitle.slice(0, 60)}.mp3`,
           contextInfo: cli?.config?.info?.channel,
@@ -305,7 +344,7 @@ const handler = async (m, { conn, text, command, cli }) => {
       await conn.sendMessage(
         m.chat,
         {
-          video: mediaBuffer,
+          video: mediaBuffer || { url: directUrl },
           caption: `*تم التحميل بنجاح: ${videoTitle}*`,
           mimetype: "video/mp4",
           contextInfo: cli?.config?.info?.channel,
