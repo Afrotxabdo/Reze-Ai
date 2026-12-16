@@ -16,6 +16,8 @@
   "dependencies": {
     "@distube/ytdl-core": "^4.16.12",
     "@napi-rs/canvas": "^1.0.11",
+    "@vreden/youtube_scraper": "^1.2.9",
+
     "archiver": "^7.0.1",
     "baileys": "npm:@whiskeysockets/baileys@latest",
     "better-sqlite3": "^11.10.0",
