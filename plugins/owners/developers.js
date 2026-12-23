@@ -669,11 +669,64 @@ const buildHtml = async () => {
 </html>`
 }
 
-const handler = async (m, { conn }) => {
+const handler = async (m, { conn, cli }) => {
   try {
     await conn.sendMessage(m.chat, {
       react: { text: '⚡', key: m.key }
     })
+
+    const owners = Array.isArray(cli?.owners) ? cli.owners : []
+    const contacts = []
+    const otherOwners = []
+
+    for (const owner of owners) {
+      const name = typeof owner === 'string'
+        ? owner.split('@')[0]
+        : (owner?.name || owner?.displayName || owner?.username || owner?.jid?.split('@')[0] || owner?.lid?.split('@')[0] || 'Developer')
+      const jid = typeof owner === 'string' ? owner : (owner?.jid || '')
+      const lid = typeof owner === 'object' ? (owner?.lid || '') : ''
+      const username = typeof owner === 'object' ? (owner?.username || '') : ''
+
+      if (jid && jid.endsWith('@s.whatsapp.net')) {
+        const phone = jid.split('@')[0].replace(/\D/g, '')
+        if (phone) {
+          contacts.push({
+            displayName: name,
+            vcard: `BEGIN:VCARD\nVERSION:3.0\nFN:${name}\nTEL;type=CELL;type=VOICE;waid=${phone}:+${phone}\nEND:VCARD`
+          })
+          continue
+        }
+      }
+
+      if (username || lid || jid.endsWith('@lid')) {
+        const info = [name]
+        if (username) info.push(`@${username.replace(/^@/, '')}`)
+        if (lid) info.push(lid)
+        else if (jid) info.push(jid)
+        otherOwners.push(info.join(' - '))
+      }
+    }
+
+    if (contacts.length > 0) {
+      await conn.sendMessage(
+        m.chat,
+        {
+          contacts: {
+            displayName: contacts.length === 1 ? contacts[0].displayName : `${contacts.length} Developers`,
+            contacts
+          }
+        },
+        { quoted: m }
+      )
+    }
+
+    if (otherOwners.length > 0) {
+      await conn.sendMessage(
+        m.chat,
+        { text: `مطورين بدون رقم هاتف:\n${otherOwners.map((o, i) => `${i + 1}. ${o}`).join('\n')}` },
+        { quoted: m }
+      )
+    }
 
     const GAME_HTML = await buildHtml()
 
